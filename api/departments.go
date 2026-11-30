@@ -3,14 +3,23 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/Uspacy/uspacy-go-sdk/v2/departments"
 )
 
-// GetDepartments returns all departments.
+// GetDepartments returns the first page of departments (20 of them); GetAllDepartments
+// returns them all.
 func (us *Uspacy) GetDepartments(ctx context.Context, opts ...RequestOption) (departments.Departments, error) {
 	body, err := us.doGet(ctx, us.buildURL(departments.VersionUrl, fmt.Sprintf(departments.DepartmentsUrl, "")), opts...)
 	return decodeJSON[departments.Departments](body, err)
+}
+
+// GetAllDepartments returns all departments.
+func (us *Uspacy) GetAllDepartments(ctx context.Context, opts ...RequestOption) ([]departments.Department, error) {
+	urlStr := withQuery(us.buildURL(departments.VersionUrl, fmt.Sprintf(departments.DepartmentsUrl, "")), url.Values{"list": {"all"}})
+	body, err := us.doGet(ctx, urlStr, opts...)
+	return decodeJSON[[]departments.Department](body, err)
 }
 
 // CreateDepartment creates a department and returns it.

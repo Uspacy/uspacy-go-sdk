@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/Uspacy/uspacy-go-sdk/v2/user"
 )
@@ -16,6 +17,13 @@ func (us *Uspacy) GetAllUsers(ctx context.Context, opts ...RequestOption) ([]use
 // GetUsersByPage returns one page of users.
 func (us *Uspacy) GetUsersByPage(ctx context.Context, page string, opts ...RequestOption) (user.Users, error) {
 	body, err := us.doGet(ctx, us.buildURL(user.VersionUrl, fmt.Sprintf(user.UserUrl, fmt.Sprintf(user.PagePagination, page))), opts...)
+	return decodeJSON[user.Users](body, err)
+}
+
+// GetUsers returns the page of users matching params (page, list, filters, ...); pass nil
+// for the first page with no filter.
+func (us *Uspacy) GetUsers(ctx context.Context, params url.Values, opts ...RequestOption) (user.Users, error) {
+	body, err := us.doGet(ctx, withQuery(us.buildURL(user.VersionUrl, fmt.Sprintf(user.UserUrl, "")), params), opts...)
 	return decodeJSON[user.Users](body, err)
 }
 

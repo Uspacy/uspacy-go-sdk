@@ -455,6 +455,55 @@ func TestGetAllUsersKeepsRawPerUser(t *testing.T) {
 	}
 }
 
+func TestGetUsersSendsParams(t *testing.T) {
+	server, requests := recordingServer(t, `{
+			"data":[{"id":7,"firstName":"John","vacation_days":"31"}],
+			"meta":{"current_page":2,"last_page":3,"per_page":1,"total":3}
+		}`)
+
+	params := url.Values{}
+	params.Add("page", "2")
+	params.Add("filters[filters][0][field]", "head")
+	users, err := New("token", "", server.URL).GetUsers(context.Background(), params)
+	if err != nil {
+		t.Fatalf("GetUsers() error = %v", err)
+	}
+	onlyRequest(t, requests(), "GET /company/v1/users?"+params.Encode())
+	if users.Meta.CurrentPage != 2 || users.Meta.LastPage != 3 || users.Meta.Total != 3 {
+		t.Errorf("meta = %+v, want page 2 of 3, total 3", users.Meta)
+	}
+	if len(users.Data) != 1 || users.Data[0].ID != 7 || users.Data[0].FirstName != "John" {
+		t.Fatalf("data = %+v, want user 7 John", users.Data)
+	}
+	var days string
+	if ok, err := users.Data[0].FieldValue("vacation_days", &days); !ok || err != nil || days != "31" {
+		t.Errorf("FieldValue(vacation_days) = %v, %v, %q; want true, nil, \"31\"", ok, err, days)
+	}
+}
+
+func TestGetUsersWithoutParams(t *testing.T) {
+	server, requests := recordingServer(t, `{"data":[],"meta":{}}`)
+
+	if _, err := New("token", "", server.URL).GetUsers(context.Background(), nil); err != nil {
+		t.Fatalf("GetUsers() error = %v", err)
+	}
+	onlyRequest(t, requests(), "GET /company/v1/users")
+}
+
+// With list=all the backend sends a bare array instead of a page.
+func TestGetAllDepartments(t *testing.T) {
+	server, requests := recordingServer(t, `[{"id":1,"name":"Sales"},{"id":29,"name":"Support"}]`)
+
+	got, err := New("token", "", server.URL).GetAllDepartments(context.Background())
+	if err != nil {
+		t.Fatalf("GetAllDepartments() error = %v", err)
+	}
+	onlyRequest(t, requests(), "GET /company/v1/departments?list=all")
+	if len(got) != 2 || got[0].ID != 1 || got[1].Name != "Support" {
+		t.Errorf("departments = %+v, want Sales (1) and Support (29)", got)
+	}
+}
+
 func TestGetEntityProductList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/crm/v1/static/entity-product-lists" {
