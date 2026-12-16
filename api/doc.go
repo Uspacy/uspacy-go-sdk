@@ -40,6 +40,7 @@
 //
 // The client authenticates with the access token and refreshes it with the refresh
 // token on a 401. [Uspacy.Tokens] returns the current pair, for callers that store it.
+// [WithoutTokenRefresh] turns the refresh off, so a 401 is returned as it is.
 //
 // # Upgrading from v1
 //
