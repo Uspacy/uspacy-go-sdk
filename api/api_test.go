@@ -2180,6 +2180,66 @@ func TestTokenRefreshSkipsWhenTokenAlreadyChanged(t *testing.T) {
 	}
 }
 
+// WithoutTokenRefresh returns a 401 as it is, sent once and with no refresh request, while
+// an explicit TokenRefresh still reaches the refresh endpoint.
+func TestWithoutTokenRefreshReturns401(t *testing.T) {
+	// The handlers run on the servers' goroutines; each request is recorded, so a retried
+	// or repeated one shows up in the list.
+	var (
+		mu        sync.Mutex
+		calls     []string
+		refreshes []string
+	)
+	record := func(list *[]string, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		*list = append(*list, r.Method+" "+r.URL.Path)
+	}
+	requests := func(list *[]string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), *list...)
+	}
+
+	var newJWT string
+	refreshServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record(&refreshes, r)
+		fmt.Fprintf(w, `{"jwt":%q}`, newJWT)
+	}))
+	defer refreshServer.Close()
+	domain := strings.TrimPrefix(refreshServer.URL, "https://")
+	newJWT = testJWT(t, domain+".new")
+
+	mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		record(&calls, r)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer mainServer.Close()
+
+	us := New(testJWT(t, domain), "", mainServer.URL, WithoutTokenRefresh())
+	us.client = refreshServer.Client()
+	_, err := us.GetFields(context.Background(), "leads")
+
+	var he *HTTPError
+	if !errors.As(err, &he) || he.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GetFields() error = %v, want a 401 *HTTPError", err)
+	}
+	if got := requests(&calls); len(got) != 1 {
+		t.Errorf("requests = %q, want exactly one", got)
+	}
+	if got := requests(&refreshes); len(got) != 0 {
+		t.Fatalf("refresh requests = %q, want none", got)
+	}
+
+	if _, err := us.TokenRefresh(context.Background()); err != nil {
+		t.Fatalf("TokenRefresh() error = %v", err)
+	}
+	const want = "POST /auth/v1/auth/refresh_token"
+	if got := requests(&refreshes); len(got) != 1 || got[0] != want {
+		t.Errorf("refresh requests after TokenRefresh() = %q, want [%q]", got, want)
+	}
+}
+
 func TestDecodeJSON(t *testing.T) {
 	type item struct {
 		ID int `json:"id"`

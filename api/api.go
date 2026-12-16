@@ -32,6 +32,8 @@ type Uspacy struct {
 	retryBase     time.Duration
 	retryMax      time.Duration
 	refreshFlight singleflight.Group
+	// noTokenRefresh returns a 401 to the caller instead of refreshing the token.
+	noTokenRefresh bool
 }
 
 // errorLog stores unique error message and its attempts
@@ -146,6 +148,16 @@ func WithRetryBackoff(base, max time.Duration) Option {
 	}
 }
 
+// WithoutTokenRefresh makes a 401 a final answer: the call returns it as an *HTTPError
+// without asking the auth service for a new token. Use it for a token that must not be
+// refreshed, such as one the caller signs for itself. An explicit [Uspacy.TokenRefresh]
+// still refreshes.
+func WithoutTokenRefresh() Option {
+	return func(us *Uspacy) {
+		us.noTokenRefresh = true
+	}
+}
+
 // WithHTTPClient sets the HTTP client used for requests. By default a client with a
 // 30-second timeout is created.
 func WithHTTPClient(c *http.Client) Option {
@@ -200,10 +212,11 @@ const (
 
 // doRaw performs an HTTP request with token handling and retry mechanism. Every final
 // non-2xx answer is returned as *HTTPError, including 3xx and a 401 whose token refresh
-// failed. If ctx ends before the request completes, the error preserves the last 429/5xx
-// response when available and wraps ctx.Err() so errors.Is(err, ctx.Err()) works.
+// failed or was turned off with WithoutTokenRefresh. If ctx ends before the request
+// completes, the error preserves the last 429/5xx response when available and wraps
+// ctx.Err() so errors.Is(err, ctx.Err()) works.
 func (us *Uspacy) doRaw(ctx context.Context, url, method string, headers map[string]string, body []byte) ([]byte, int, error) {
-	return us.doRequest(ctx, url, method, headers, body, false)
+	return us.doRequest(ctx, url, method, headers, body, us.noTokenRefresh)
 }
 
 // doRequest performs an HTTP request with optional token refresh. It carries ctx on every

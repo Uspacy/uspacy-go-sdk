@@ -39,7 +39,8 @@ if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusForbidden {
 
 - Every call takes a `context.Context` first and `api.RequestOption` values last.
 - Create one client per API host and reuse it: it is safe for concurrent use and refreshes
-  the access token on a 401.
+  the access token on a 401. Pass `api.WithoutTokenRefresh()` to `api.New` for a token
+  that must not be refreshed, such as one a service signs for itself.
 - Non-2xx responses are returned as `*api.HTTPError`. Rate limits (429), server errors and
   network failures are retried; POST and PATCH are not re-sent once they may have reached
   the server.
