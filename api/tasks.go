@@ -115,3 +115,18 @@ func (us *Uspacy) CreateTaskField(ctx context.Context, fieldData task.Field, opt
 	v, err := decodeJSON[task.Field](body, err)
 	return v, code, err
 }
+
+// GetTaskListValues returns the values of the list field of tasks with the given code.
+func (us *Uspacy) GetTaskListValues(ctx context.Context, code string, opts ...RequestOption) ([]task.ListValue, error) {
+	body, err := us.doGet(ctx, us.buildURL(task.VersionUrl, task.TaskUrl, fmt.Sprintf(task.ListsUrl, code)), opts...)
+	return decodeJSON[[]task.ListValue](body, err)
+}
+
+// CreateTaskListValues adds values to the list field of tasks with the given code and
+// returns all of the field's values. The backend makes the Value of a new value from the
+// given one (a title "Червоний" becomes "cervonii"); a value that already exists (same
+// Value) is updated.
+func (us *Uspacy) CreateTaskListValues(ctx context.Context, code string, values []task.ListValue, opts ...RequestOption) ([]task.ListValue, error) {
+	body, _, err := us.doPost(ctx, us.buildURL(task.VersionUrl, task.TaskUrl, fmt.Sprintf(task.ListsUrl, code)), values, opts...)
+	return decodeJSON[[]task.ListValue](body, err)
+}

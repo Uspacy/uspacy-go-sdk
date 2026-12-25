@@ -20,6 +20,7 @@ import (
 
 	"github.com/Uspacy/uspacy-go-sdk/v2/activities"
 	"github.com/Uspacy/uspacy-go-sdk/v2/crm"
+	"github.com/Uspacy/uspacy-go-sdk/v2/task"
 	"github.com/Uspacy/uspacy-go-sdk/v2/user"
 )
 
@@ -333,6 +334,43 @@ func TestUserFieldMethodsRequests(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The backend sends "" for an unset sort and null for an unset color.
+func TestTaskListValueMethods(t *testing.T) {
+	ctx := context.Background()
+	const resp = `[{"title":"Червоний","value":"cervonii","color":null,"sort":"","selected":false},
+		{"title":"Red","value":"red","color":"#FF4C51","sort":10,"selected":true}]`
+	want := []task.ListValue{{Title: "Червоний", Value: "cervonii"}, {Title: "Red", Value: "red", Color: "#FF4C51", Sort: 10, Selected: true}}
+
+	t.Run("GetTaskListValues", func(t *testing.T) {
+		server, requests := recordingServer(t, resp)
+		got, err := New("token", "", server.URL).GetTaskListValues(ctx, "colour")
+		if err != nil {
+			t.Fatalf("GetTaskListValues() error = %v", err)
+		}
+		if body := onlyRequest(t, requests(), "GET /tasks/v1/tasks/fields/lists/colour").body; len(body) != 0 {
+			t.Errorf("body = %s, want none", body)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("GetTaskListValues() = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("CreateTaskListValues", func(t *testing.T) {
+		server, requests := recordingServer(t, resp)
+		got, err := New("token", "", server.URL).CreateTaskListValues(ctx, "colour", []task.ListValue{{Title: "Червоний", Value: "Червоний"}})
+		if err != nil {
+			t.Fatalf("CreateTaskListValues() error = %v", err)
+		}
+		body := onlyRequest(t, requests(), "POST /tasks/v1/tasks/fields/lists/colour").body
+		if wantBody := `[{"title":"Червоний","value":"Червоний","color":"","sort":0,"selected":false}]`; string(body) != wantBody {
+			t.Errorf("body = %s, want %s", body, wantBody)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("CreateTaskListValues() = %+v, want %+v", got, want)
+		}
+	})
 }
 
 // The response is a bare array; the backend sends "" for an unset field_section_id,
