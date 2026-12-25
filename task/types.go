@@ -10,6 +10,7 @@ const (
 	TransferUrl     = "transfer"
 	TemplateUrl     = "templates/recurring"
 	FieldUrl        = "fields"
+	ListsUrl        = "fields/lists/%s"
 	TaskStatusReady = "ready"
 )
 
@@ -76,6 +77,15 @@ type Field struct {
 	ListUUID       string         `json:"listUuid"`
 	FieldSectionID string         `json:"fieldSectionId"`
 	Tooltip        string         `json:"tooltip"`
+}
+
+// ListValue is a value of a list or label field of tasks.
+type ListValue struct {
+	Title    string         `json:"title"`
+	Value    string         `json:"value"`
+	Color    string         `json:"color"`
+	Sort     common.FlexInt `json:"sort"`
+	Selected bool           `json:"selected"`
 }
 
 type TaskGroupStage struct {
