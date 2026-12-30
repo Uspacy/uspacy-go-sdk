@@ -702,8 +702,8 @@ func TestDoRaw401RefreshHTTPFailureIsHTTPError(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	us := New(testJWT(t, strings.TrimPrefix(srv.URL, "https://")), "", srv.URL)
-	us.client = srv.Client()
+	us := New(testJWT(t, testPortal), "", srv.URL)
+	us.client = portalClient(srv)
 
 	_, _, err := us.doRaw(context.Background(), us.buildURL(crm.VersionUrl, fmt.Sprintf(crm.FieldsUrl, "leads", "")), http.MethodGet, nil, nil)
 	he, ok := err.(*HTTPError)
@@ -766,8 +766,8 @@ func TestRefreshFailureTextIncludesRefreshResponse(t *testing.T) {
 	}))
 	defer mainServer.Close()
 
-	us := New(testJWT(t, strings.TrimPrefix(refreshServer.URL, "https://")), "", mainServer.URL)
-	us.client = refreshServer.Client()
+	us := New(testJWT(t, testPortal), "", mainServer.URL)
+	us.client = portalClient(refreshServer)
 	_, err := us.GetFields(context.Background(), "leads")
 
 	var he *HTTPError
@@ -880,6 +880,28 @@ func TestSleep(t *testing.T) {
 	}
 }
 
+// testPortal is the domain of the test tokens. portalClient sends its requests to a test
+// server, so they never leave the machine.
+const testPortal = "portal.sdk-test.uspacy.tech"
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// portalClient trusts the certificate of the TLS test server and finds testPortal there.
+func portalClient(srv *httptest.Server) *http.Client {
+	client := *srv.Client()
+	transport := client.Transport
+	client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == testPortal {
+			r = r.Clone(r.Context())
+			r.URL.Host = srv.Listener.Addr().String()
+		}
+		return transport.RoundTrip(r)
+	})
+	return &client
+}
+
 // testJWT builds a syntactically valid but unsigned JWT whose payload sets the
 // "domain" claim, which is all UnmarshalTokenData/tokenRefresh need from it.
 func testJWT(t *testing.T, domain string) string {
@@ -943,6 +965,50 @@ func TestDoRawInternalNeverAnsweringServerHonoursDeadline(t *testing.T) {
 	}
 }
 
+// The domain claim is not verified, so only a Uspacy portal may get the refresh request.
+func TestTokenRefreshOnlyAtUspacyPortals(t *testing.T) {
+	for domain, allowed := range map[string]bool{
+		"example.uspacy.ua":               true,
+		"example.uspacy.com.ua":           true,
+		"example.uspacy.com":              true,
+		"example.uspacy.eu":               true,
+		"example.uspacy.com.br":           true,
+		"example.uspacy.pl":               true,
+		"stage1.staging.uspacy.tech":      true,
+		"Example.uspacy.ua":               true,
+		"":                                false,
+		"uspacy.ua":                       false,
+		"example.com":                     false,
+		"127.0.0.1:8080":                  false,
+		"localhost":                       false,
+		"exampleuspacy.ua":                false,
+		"example.uspacy.ua.example.com":   false,
+		"example.com/.uspacy.ua":          false,
+		"example.com?a=.uspacy.ua":        false,
+		"example.com#.uspacy.ua":          false,
+		"example.uspacy.ua@example.com":   false,
+		"example.uspacy.ua:8443":          false,
+		"example.uspacy.ua\n.example.com": false,
+	} {
+		t.Run(domain, func(t *testing.T) {
+			var asked []string
+			us := New(testJWT(t, domain), "", "http://127.0.0.1")
+			us.client = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				asked = append(asked, r.URL.String())
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"jwt":"a.b.c"}`)), Request: r}, nil
+			})}
+			_, err := us.TokenRefresh(context.Background())
+
+			if !allowed && (err == nil || len(asked) != 0) {
+				t.Fatalf("err = %v, asked %q; want an error and no requests", err, asked)
+			}
+			if allowed && (err != nil || len(asked) != 1 || asked[0] != "https://"+domain+"/auth/v1/auth/refresh_token") {
+				t.Fatalf("err = %v, asked %q; want a refresh at the portal", err, asked)
+			}
+		})
+	}
+}
+
 func TestDoRawInternalTokenRefreshCarriesContext(t *testing.T) {
 	// The refresh endpoint never answers; it must block on its own request's
 	// context (not just never call w.Write) so refreshServer.Close() doesn't hang.
@@ -961,9 +1027,8 @@ func TestDoRawInternalTokenRefreshCarriesContext(t *testing.T) {
 
 	// TokenRefresh always dials "https://"+jwt.Domain, so the refresh URL must
 	// point at the TLS server, independently of mainHost.
-	domain := strings.TrimPrefix(refreshServer.URL, "https://")
-	us := New(testJWT(t, domain), "", mainServer.URL)
-	us.client = refreshServer.Client() // trust the TLS test server's certificate
+	us := New(testJWT(t, testPortal), "", mainServer.URL)
+	us.client = portalClient(refreshServer) // trust the TLS test server's certificate
 	// A safety net, not the mechanism under test: ctx (200ms below) should always win this
 	// race. Without it, a regression that stops carrying ctx into the refresh request would
 	// hang this test until the whole run's -timeout, instead of failing it in a few seconds.
@@ -1184,9 +1249,8 @@ func TestGetFieldsAndGetEntityRefreshStallIsContextError(t *testing.T) {
 		mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
-		domain := strings.TrimPrefix(refreshServer.URL, "https://")
-		us := New(testJWT(t, domain), "", mainServer.URL)
-		us.client = refreshServer.Client() // trust the TLS test server's certificate
+		us := New(testJWT(t, testPortal), "", mainServer.URL)
+		us.client = portalClient(refreshServer) // trust the TLS test server's certificate
 		us.client.Timeout = 2 * time.Second
 		return us, refreshServer, mainServer
 	}
@@ -1250,9 +1314,8 @@ func TestGetFieldsAndGetEntityRefreshCancelIsContextError(t *testing.T) {
 		mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
-		domain := strings.TrimPrefix(refreshServer.URL, "https://")
-		us := New(testJWT(t, domain), "", mainServer.URL)
-		us.client = refreshServer.Client()
+		us := New(testJWT(t, testPortal), "", mainServer.URL)
+		us.client = portalClient(refreshServer)
 		us.client.Timeout = 2 * time.Second
 		return us, refreshServer, mainServer
 	}
@@ -1327,9 +1390,8 @@ func TestGetFieldsAndGetEntityRefreshStallKeepsEarlier429(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
-		domain := strings.TrimPrefix(refreshServer.URL, "https://")
-		us := New(testJWT(t, domain), "", mainServer.URL)
-		us.client = refreshServer.Client()
+		us := New(testJWT(t, testPortal), "", mainServer.URL)
+		us.client = portalClient(refreshServer)
 		us.client.Timeout = 2 * time.Second
 		return us, refreshServer, mainServer
 	}
@@ -1699,9 +1761,8 @@ func TestGetFieldsAndGetEntityRefreshHTTPFailureIs401HTTPError(t *testing.T) {
 					}
 					w.WriteHeader(http.StatusUnauthorized)
 				}))
-				domain := strings.TrimPrefix(srv.URL, "https://")
-				us := New(testJWT(t, domain), "", srv.URL)
-				us.client = srv.Client()
+				us := New(testJWT(t, testPortal), "", srv.URL)
+				us.client = portalClient(srv)
 				return us, srv
 			}
 
@@ -1755,7 +1816,7 @@ func TestGetFieldsAndGetEntityRefreshHTTPFailureIs401HTTPError(t *testing.T) {
 // (after a successful refresh) then fails in flight because ctx ends. The result must be a
 // context error, with no *HTTPError in its chain.
 func TestGetFieldsAndGetEntityRefreshedRetryAbortedInFlight(t *testing.T) {
-	newServer := func() (*httptest.Server, string) {
+	newServer := func() *httptest.Server {
 		var mainCalls int32
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/auth/refresh_token") {
@@ -1768,14 +1829,14 @@ func TestGetFieldsAndGetEntityRefreshedRetryAbortedInFlight(t *testing.T) {
 			}
 			<-r.Context().Done() // the retried request: hang until ctx ends
 		}))
-		return srv, strings.TrimPrefix(srv.URL, "https://")
+		return srv
 	}
 
 	t.Run("GetFields", func(t *testing.T) {
-		srv, domain := newServer()
+		srv := newServer()
 		defer srv.Close()
-		us := New(testJWT(t, domain), "", srv.URL)
-		us.client = srv.Client()
+		us := New(testJWT(t, testPortal), "", srv.URL)
+		us.client = portalClient(srv)
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
 
@@ -1794,10 +1855,10 @@ func TestGetFieldsAndGetEntityRefreshedRetryAbortedInFlight(t *testing.T) {
 	})
 
 	t.Run("GetEntity", func(t *testing.T) {
-		srv, domain := newServer()
+		srv := newServer()
 		defer srv.Close()
-		us := New(testJWT(t, domain), "", srv.URL)
-		us.client = srv.Client()
+		us := New(testJWT(t, testPortal), "", srv.URL)
+		us.client = portalClient(srv)
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
 
@@ -1884,8 +1945,8 @@ func TestGetEntityLastAttemptInFlightAfterRefreshed401(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	us := New(testJWT(t, strings.TrimPrefix(srv.URL, "https://")), "", srv.URL)
-	us.client = srv.Client()
+	us := New(testJWT(t, testPortal), "", srv.URL)
+	us.client = portalClient(srv)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
@@ -2130,8 +2191,7 @@ func TestSharedRefreshSurvivesFirstCallerCancel(t *testing.T) {
 		fmt.Fprintf(w, `{"jwt":%q,"refreshToken":"r2"}`, newJWT)
 	}))
 	defer refreshServer.Close()
-	domain := strings.TrimPrefix(refreshServer.URL, "https://")
-	newJWT = testJWT(t, domain+".new")
+	newJWT = testJWT(t, "new."+testPortal)
 
 	mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != tokenPrefix+newJWT {
@@ -2142,8 +2202,8 @@ func TestSharedRefreshSurvivesFirstCallerCancel(t *testing.T) {
 	}))
 	defer mainServer.Close()
 
-	us := New(testJWT(t, domain), "", mainServer.URL)
-	us.client = refreshServer.Client()
+	us := New(testJWT(t, testPortal), "", mainServer.URL)
+	us.client = portalClient(refreshServer)
 
 	ctxA, cancelA := context.WithCancel(context.Background())
 	errA := make(chan error, 1)
@@ -2180,8 +2240,7 @@ func TestRefreshSendsRefreshTokenAndUpdatesTokens(t *testing.T) {
 		fmt.Fprintf(w, `{"jwt":%q,"refreshToken":"refresh-2"}`, newJWT)
 	}))
 	defer refreshServer.Close()
-	domain := strings.TrimPrefix(refreshServer.URL, "https://")
-	newJWT = testJWT(t, domain+".new")
+	newJWT = testJWT(t, "new."+testPortal)
 
 	mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != tokenPrefix+newJWT {
@@ -2192,8 +2251,8 @@ func TestRefreshSendsRefreshTokenAndUpdatesTokens(t *testing.T) {
 	}))
 	defer mainServer.Close()
 
-	us := New(testJWT(t, domain), "Bearer refresh-1", mainServer.URL)
-	us.client = refreshServer.Client()
+	us := New(testJWT(t, testPortal), "Bearer refresh-1", mainServer.URL)
+	us.client = portalClient(refreshServer)
 	if _, err := us.GetFields(context.Background(), "leads"); err != nil {
 		t.Fatalf("GetFields() error = %v", err)
 	}
@@ -2245,8 +2304,7 @@ func TestWithoutTokenRefreshReturns401(t *testing.T) {
 		fmt.Fprintf(w, `{"jwt":%q}`, newJWT)
 	}))
 	defer refreshServer.Close()
-	domain := strings.TrimPrefix(refreshServer.URL, "https://")
-	newJWT = testJWT(t, domain+".new")
+	newJWT = testJWT(t, "new."+testPortal)
 
 	mainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		record(&calls, r)
@@ -2254,8 +2312,8 @@ func TestWithoutTokenRefreshReturns401(t *testing.T) {
 	}))
 	defer mainServer.Close()
 
-	us := New(testJWT(t, domain), "", mainServer.URL, WithoutTokenRefresh())
-	us.client = refreshServer.Client()
+	us := New(testJWT(t, testPortal), "", mainServer.URL, WithoutTokenRefresh())
+	us.client = portalClient(refreshServer)
 	_, err := us.GetFields(context.Background(), "leads")
 
 	var he *HTTPError

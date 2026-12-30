@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 // refreshTimeout bounds a shared token refresh, which runs detached from any single
 // caller's ctx.
 const refreshTimeout = time.Minute
+
+// portalHost matches a portal in one of the Uspacy domains.
+var portalHost = regexp.MustCompile(`^(?i:([a-z0-9-]+\.)+uspacy\.(ua|com\.ua|com|eu|com\.br|pl|tech))$`)
 
 // tokenRefresh refreshes the bearer token unless it already differs from staleToken, the
 // token that got the 401 (another caller refreshed it meanwhile); an empty staleToken
@@ -52,6 +56,10 @@ func (us *Uspacy) refreshTokenOnce(ctx context.Context, staleToken string) (stri
 	jwt, err := us.UnmarshalTokenData()
 	if err != nil {
 		return "", err
+	}
+	// The claims are not verified, and the domain becomes the host of the request.
+	if !portalHost.MatchString(jwt.Domain) {
+		return "", fmt.Errorf("token refresh: %q is not a Uspacy portal", jwt.Domain)
 	}
 	// The refresh endpoint authenticates with the refresh token, not the access token,
 	// which may already have expired by the time a 401 triggers this refresh.
